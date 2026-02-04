@@ -1,0 +1,1086 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <title>音声認識プロトタイプ v2 - Safari/iOS対応</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 15px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            min-height: -webkit-fill-available;
+        }
+
+        .container {
+            background: white;
+            border-radius: 16px;
+            padding: 20px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+        }
+
+        h1 {
+            color: #333;
+            text-align: center;
+            margin-bottom: 8px;
+            font-size: clamp(1.3rem, 5vw, 1.8rem);
+        }
+
+        .subtitle {
+            text-align: center;
+            color: #666;
+            margin-bottom: 20px;
+            font-size: 14px;
+        }
+
+        .badge {
+            display: inline-block;
+            padding: 3px 8px;
+            border-radius: 12px;
+            font-size: 11px;
+            font-weight: 600;
+            margin: 0 3px;
+        }
+
+        .badge.chrome {
+            background: #4285f4;
+            color: white;
+        }
+
+        .badge.edge {
+            background: #0078d4;
+            color: white;
+        }
+
+        .badge.safari {
+            background: #007aff;
+            color: white;
+        }
+
+        .badge.ios {
+            background: #ff9500;
+            color: white;
+        }
+
+        .status-panel {
+            background: #f8f9fa;
+            border-radius: 12px;
+            padding: 12px;
+            margin-bottom: 15px;
+        }
+
+        .status-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+            gap: 10px;
+        }
+
+        .status-item {
+            background: white;
+            padding: 10px;
+            border-radius: 8px;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+        }
+
+        .status-label {
+            font-size: 11px;
+            color: #888;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .status-value {
+            font-size: 14px;
+            font-weight: 600;
+            color: #333;
+            margin-top: 4px;
+        }
+
+        .status-value.webgpu {
+            color: #28a745;
+        }
+
+        .status-value.wasm {
+            color: #fd7e14;
+        }
+
+        .status-value.loading {
+            color: #007bff;
+        }
+
+        .status-value.error {
+            color: #dc3545;
+        }
+
+        .status-value.ready {
+            color: #28a745;
+        }
+
+        .status-value.warning {
+            color: #ffc107;
+        }
+
+        .warning-box {
+            background: #fff3cd;
+            border: 1px solid #ffc107;
+            border-radius: 8px;
+            padding: 12px;
+            margin: 15px 0;
+            font-size: 13px;
+        }
+
+        .warning-box.info {
+            background: #e7f3ff;
+            border-color: #007bff;
+        }
+
+        .warning-box h4 {
+            margin: 0 0 8px 0;
+            font-size: 14px;
+        }
+
+        .warning-box p {
+            margin: 4px 0;
+            color: #333;
+        }
+
+        .controls {
+            display: flex;
+            gap: 12px;
+            justify-content: center;
+            margin: 20px 0;
+            flex-wrap: wrap;
+        }
+
+        button {
+            padding: 14px 24px;
+            font-size: 15px;
+            border: none;
+            border-radius: 12px;
+            cursor: pointer;
+            transition: all 0.2s;
+            font-weight: 600;
+            touch-action: manipulation;
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        button:active:not(:disabled) {
+            transform: scale(0.97);
+        }
+
+        #initBtn {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            flex: 1;
+            max-width: 200px;
+        }
+
+        #recordBtn {
+            background: #dc3545;
+            color: white;
+            flex: 1;
+            max-width: 200px;
+        }
+
+        #recordBtn.recording {
+            animation: pulse 1s infinite;
+            background: #c82333;
+        }
+
+        @keyframes pulse {
+
+            0%,
+            100% {
+                box-shadow: 0 0 0 0 rgba(220, 53, 69, 0.7);
+            }
+
+            50% {
+                box-shadow: 0 0 0 12px rgba(220, 53, 69, 0);
+            }
+        }
+
+        .audio-visualizer {
+            height: 80px;
+            background: #1a1a2e;
+            border-radius: 12px;
+            margin: 15px 0;
+            overflow: hidden;
+        }
+
+        #waveform {
+            width: 100%;
+            height: 100%;
+        }
+
+        .result-section {
+            margin-top: 20px;
+        }
+
+        .result-section h3 {
+            color: #333;
+            margin-bottom: 10px;
+            font-size: 16px;
+        }
+
+        #transcriptionResult {
+            background: #f8f9fa;
+            border: 2px solid #e9ecef;
+            border-radius: 12px;
+            padding: 16px;
+            min-height: 100px;
+            font-size: 16px;
+            line-height: 1.6;
+            color: #333;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+
+        #transcriptionResult.processing {
+            color: #6c757d;
+            font-style: italic;
+        }
+
+        .progress-container {
+            margin: 15px 0;
+            display: none;
+        }
+
+        .progress-container.active {
+            display: block;
+        }
+
+        .progress-bar {
+            height: 8px;
+            background: #e9ecef;
+            border-radius: 4px;
+            overflow: hidden;
+        }
+
+        .progress-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #667eea, #764ba2);
+            width: 0%;
+            transition: width 0.3s;
+        }
+
+        .progress-text {
+            font-size: 12px;
+            color: #666;
+            text-align: center;
+            margin-top: 6px;
+        }
+
+        .log-section {
+            margin-top: 20px;
+        }
+
+        .log-toggle {
+            background: #f8f9fa;
+            border: none;
+            padding: 10px;
+            width: 100%;
+            text-align: left;
+            font-size: 14px;
+            cursor: pointer;
+            border-radius: 8px;
+        }
+
+        #logOutput {
+            background: #1a1a2e;
+            color: #00ff00;
+            font-family: 'SF Mono', Menlo, Monaco, monospace;
+            font-size: 11px;
+            padding: 12px;
+            border-radius: 8px;
+            height: 150px;
+            overflow-y: auto;
+            margin-top: 8px;
+            display: none;
+        }
+
+        #logOutput.visible {
+            display: block;
+        }
+
+        .log-entry {
+            margin: 2px 0;
+            word-break: break-all;
+        }
+
+        .log-entry.info {
+            color: #00bfff;
+        }
+
+        .log-entry.warn {
+            color: #ffa500;
+        }
+
+        .log-entry.error {
+            color: #ff4444;
+        }
+
+        .log-entry.success {
+            color: #00ff00;
+        }
+
+        .model-select {
+            margin: 15px 0;
+        }
+
+        .model-select label {
+            font-size: 13px;
+            color: #555;
+            display: block;
+            margin-bottom: 6px;
+        }
+
+        .model-select select {
+            width: 100%;
+            padding: 10px;
+            border: 2px solid #e9ecef;
+            border-radius: 8px;
+            font-size: 14px;
+            background: white;
+        }
+
+        /* iOS Safari specific */
+        @supports (-webkit-touch-callout: none) {
+            body {
+                padding-bottom: env(safe-area-inset-bottom, 20px);
+            }
+        }
+
+        @media (max-width: 480px) {
+            .container {
+                padding: 15px;
+            }
+
+            .controls {
+                flex-direction: column;
+            }
+
+            button {
+                max-width: none;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <h1>🎙️ 音声認識 v2</h1>
+        <p class="subtitle">
+            <span class="badge chrome">Chrome</span>
+            <span class="badge edge">Edge</span>
+            <span class="badge safari">Safari</span>
+            <span class="badge ios">iOS</span>
+        </p>
+
+        <div class="status-panel">
+            <div class="status-grid">
+                <div class="status-item">
+                    <div class="status-label">ブラウザ</div>
+                    <div class="status-value" id="browserInfo">検出中...</div>
+                </div>
+                <div class="status-item">
+                    <div class="status-label">デバイス</div>
+                    <div class="status-value" id="deviceInfo">検出中...</div>
+                </div>
+                <div class="status-item">
+                    <div class="status-label">WebGPU</div>
+                    <div class="status-value" id="webgpuStatus">確認中...</div>
+                </div>
+                <div class="status-item">
+                    <div class="status-label">バックエンド</div>
+                    <div class="status-value" id="backendStatus">未初期化</div>
+                </div>
+                <div class="status-item">
+                    <div class="status-label">モデル</div>
+                    <div class="status-value" id="modelStatus">未ロード</div>
+                </div>
+                <div class="status-item">
+                    <div class="status-label">メモリ</div>
+                    <div class="status-value" id="memoryStatus">--</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="warning-box info" id="deviceWarning" style="display:none;"></div>
+
+        <div class="model-select">
+            <label for="modelSelector">🤖 モデル選択（軽量→高精度）</label>
+            <select id="modelSelector">
+                <option value="onnx-community/whisper-tiny" selected>whisper-tiny (推奨・軽量)</option>
+                <option value="onnx-community/whisper-base">whisper-base (バランス)</option>
+                <option value="onnx-community/whisper-small">whisper-small (高精度・重い)</option>
+            </select>
+        </div>
+
+        <div class="controls">
+            <button id="initBtn">🚀 モデル初期化</button>
+            <button id="recordBtn" disabled>🎤 録音開始</button>
+        </div>
+
+        <div class="progress-container" id="progressContainer">
+            <div class="progress-bar">
+                <div class="progress-fill" id="progressFill"></div>
+            </div>
+            <div class="progress-text" id="progressText">準備中...</div>
+        </div>
+
+        <div class="audio-visualizer">
+            <canvas id="waveform"></canvas>
+        </div>
+
+        <div class="result-section">
+            <h3>📝 認識結果</h3>
+            <div id="transcriptionResult">ここに認識結果が表示されます...</div>
+        </div>
+
+        <div class="log-section">
+            <button class="log-toggle" id="logToggle">📊 ログを表示 ▼</button>
+            <div id="logOutput"></div>
+        </div>
+    </div>
+
+
+    <script type="module">
+        // ========================================
+        // Transformers.js v3 CDN Import
+        // ========================================
+        import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.4.1';
+
+        // WASM設定
+        env.backends.onnx.wasm.numThreads = Math.min(4, navigator.hardwareConcurrency || 4);
+
+        // ========================================
+        // グローバル変数
+        // ========================================
+        let transcriber = null;
+        let currentDevice = null;
+        let mediaRecorder = null;
+        let audioChunks = [];
+        let audioContext = null;
+        let analyser = null;
+        let animationId = null;
+        let isRecording = false;
+        let deviceProfile = null;
+
+        // DOM要素
+        const elements = {
+            browserInfo: document.getElementById('browserInfo'),
+            deviceInfo: document.getElementById('deviceInfo'),
+            webgpuStatus: document.getElementById('webgpuStatus'),
+            backendStatus: document.getElementById('backendStatus'),
+            modelStatus: document.getElementById('modelStatus'),
+            memoryStatus: document.getElementById('memoryStatus'),
+            deviceWarning: document.getElementById('deviceWarning'),
+            modelSelector: document.getElementById('modelSelector'),
+            initBtn: document.getElementById('initBtn'),
+            recordBtn: document.getElementById('recordBtn'),
+            progressContainer: document.getElementById('progressContainer'),
+            progressFill: document.getElementById('progressFill'),
+            progressText: document.getElementById('progressText'),
+            transcriptionResult: document.getElementById('transcriptionResult'),
+            logOutput: document.getElementById('logOutput'),
+            logToggle: document.getElementById('logToggle'),
+            waveformCanvas: document.getElementById('waveform'),
+        };
+        const canvasCtx = elements.waveformCanvas.getContext('2d');
+
+        // ========================================
+        // ロギング
+        // ========================================
+        function log(message, type = 'info') {
+            const timestamp = new Date().toLocaleTimeString();
+            const entry = document.createElement('div');
+            entry.className = `log-entry ${type}`;
+            entry.textContent = `[${timestamp}] ${message}`;
+            elements.logOutput.appendChild(entry);
+            elements.logOutput.scrollTop = elements.logOutput.scrollHeight;
+            console.log(`[${type.toUpperCase()}] ${message}`);
+        }
+
+        // ========================================
+        // デバイス・ブラウザ検出
+        // ========================================
+        function detectDevice() {
+            const ua = navigator.userAgent;
+            const platform = navigator.platform || '';
+
+            const profile = {
+                browser: 'Unknown',
+                browserVersion: '',
+                os: 'Unknown',
+                isIOS: false,
+                isIPadOS: false,
+                isMobile: false,
+                isSafari: false,
+                isChromium: false,
+                recommendWasm: false,
+                memoryWarning: false,
+            };
+
+            // iOS検出（iPadOS 13+はデスクトップUAを偽装するため特別処理）
+            profile.isIOS = /iPhone|iPod/.test(ua) ||
+                (/iPad/.test(ua)) ||
+                (navigator.maxTouchPoints > 1 && /Macintosh/.test(ua));
+
+            profile.isIPadOS = profile.isIOS && !/iPhone|iPod/.test(ua);
+            profile.isMobile = profile.isIOS || /Android/.test(ua);
+
+            // ブラウザ検出
+            if (/Edg\//.test(ua)) {
+                profile.browser = 'Edge';
+                profile.browserVersion = ua.match(/Edg\/([\d.]+)/)?.[1] || '';
+                profile.isChromium = true;
+            } else if (/Chrome\//.test(ua) && !/Edg\//.test(ua)) {
+                profile.browser = 'Chrome';
+                profile.browserVersion = ua.match(/Chrome\/([\d.]+)/)?.[1] || '';
+                profile.isChromium = true;
+            } else if (/Safari\//.test(ua) && !/Chrome\//.test(ua)) {
+                profile.browser = 'Safari';
+                profile.browserVersion = ua.match(/Version\/([\d.]+)/)?.[1] || '';
+                profile.isSafari = true;
+            } else if (/Firefox\//.test(ua)) {
+                profile.browser = 'Firefox';
+                profile.browserVersion = ua.match(/Firefox\/([\d.]+)/)?.[1] || '';
+            }
+
+            // OS検出
+            if (profile.isIOS) {
+                profile.os = profile.isIPadOS ? 'iPadOS' : 'iOS';
+            } else if (/Mac/.test(platform) || /Macintosh/.test(ua)) {
+                profile.os = 'macOS';
+            } else if (/Win/.test(platform)) {
+                profile.os = 'Windows';
+            } else if (/Linux/.test(platform)) {
+                profile.os = 'Linux';
+            } else if (/Android/.test(ua)) {
+                profile.os = 'Android';
+            }
+
+            // iOS/iPadOSでのWebGPU使用は不安定なためWASM推奨
+            // Gemini案.mdの指摘: Jetsam Eventでプロセスがキルされるリスク
+            if (profile.isIOS) {
+                profile.recommendWasm = true;
+                profile.memoryWarning = true;
+            }
+
+            return profile;
+        }
+
+        // ========================================
+        // WebGPU チェック
+        // ========================================
+        async function checkWebGPU() {
+            if (!('gpu' in navigator)) {
+                return { supported: false, reason: 'WebGPU API未対応' };
+            }
+            try {
+                const adapter = await navigator.gpu.requestAdapter();
+                if (!adapter) {
+                    return { supported: false, reason: 'GPUアダプタ取得失敗' };
+                }
+                const device = await adapter.requestDevice();
+                if (!device) {
+                    return { supported: false, reason: 'GPUデバイス取得失敗' };
+                }
+
+                // アダプタ情報取得（利用可能な場合）
+                let info = {};
+                if (adapter.info) {
+                    info = adapter.info;
+                } else if (adapter.requestAdapterInfo) {
+                    info = await adapter.requestAdapterInfo();
+                }
+
+                return {
+                    supported: true,
+                    vendor: info.vendor || 'Unknown',
+                    architecture: info.architecture || 'Unknown'
+                };
+            } catch (e) {
+                return { supported: false, reason: e.message };
+            }
+        }
+
+        // ========================================
+        // メモリ監視
+        // ========================================
+        function updateMemoryStatus() {
+            if (performance.memory) {
+                const used = (performance.memory.usedJSHeapSize / 1024 / 1024).toFixed(0);
+                const total = (performance.memory.jsHeapSizeLimit / 1024 / 1024).toFixed(0);
+                elements.memoryStatus.textContent = `${used}/${total} MB`;
+            } else {
+                elements.memoryStatus.textContent = '監視不可';
+            }
+        }
+
+        // ========================================
+        // モデル初期化
+        // ========================================
+        async function initializeModel() {
+            const modelId = elements.modelSelector.value;
+            const gpuCheck = await checkWebGPU();
+
+            // デバイスプロファイルに基づいて初期化順序を決定
+            let deviceOrder;
+            if (deviceProfile.recommendWasm) {
+                // iOS/iPadOSではWASMを優先（メモリ安定性のため）
+                deviceOrder = gpuCheck.supported ? ['wasm', 'webgpu'] : ['wasm'];
+                log(`${deviceProfile.os}検出: WASM優先モードで初期化`, 'warn');
+            } else {
+                deviceOrder = gpuCheck.supported ? ['webgpu', 'wasm'] : ['wasm'];
+            }
+
+            // dtype設定（Gemini案.mdより）
+            // WebGPU: encoder fp32 / decoder q4 が安定
+            // WASM: q8 が最適
+            const webgpuDtype = {
+                encoder_model: 'fp32',
+                decoder_model_merged: 'q4',
+            };
+            const wasmDtype = 'q8';
+
+            let lastError = null;
+
+            for (const device of deviceOrder) {
+                try {
+                    log(`${device.toUpperCase()} で初期化を試行...`, 'info');
+                    elements.backendStatus.textContent = `${device} 初期化中...`;
+                    elements.backendStatus.className = 'status-value loading';
+
+                    const dtype = device === 'webgpu' ? webgpuDtype : wasmDtype;
+
+                    transcriber = await pipeline('automatic-speech-recognition', modelId, {
+                        device: device,
+                        dtype: dtype,
+                        progress_callback: (progress) => {
+                            if (progress.status === 'downloading' || progress.status === 'progress') {
+                                const pct = progress.progress ? Math.round(progress.progress) : 0;
+                                elements.progressFill.style.width = `${pct}%`;
+                                elements.progressText.textContent = `ダウンロード中: ${progress.file || ''} (${pct}%)`;
+                                elements.modelStatus.textContent = `DL: ${pct}%`;
+                            } else if (progress.status === 'loading' || progress.status === 'ready') {
+                                elements.progressText.textContent = 'モデル読み込み中...';
+                                elements.modelStatus.textContent = '読み込み中...';
+                            }
+                        }
+                    });
+
+                    currentDevice = device;
+                    log(`✅ ${device.toUpperCase()} で初期化成功`, 'success');
+                    elements.backendStatus.textContent = device.toUpperCase();
+                    elements.backendStatus.className = `status-value ${device}`;
+                    return true;
+
+                } catch (e) {
+                    log(`❌ ${device.toUpperCase()} 失敗: ${e.message}`, 'error');
+                    lastError = e;
+
+                    // メモリ関連エラーの場合、ユーザーに通知
+                    if (e.message.includes('memory') || e.message.includes('OOM')) {
+                        log('メモリ不足の可能性。より軽量なモデルをお試しください。', 'warn');
+                    }
+                }
+            }
+
+            throw new Error(`初期化失敗: ${lastError?.message}`);
+        }
+        // ========================================
+        // 音声認識実行
+        // ========================================
+        async function transcribeAudio(audioData) {
+            if (!transcriber) {
+                throw new Error('モデルが初期化されていません');
+            }
+
+            try {
+                log('音声認識を実行中...', 'info');
+                elements.transcriptionResult.textContent = '認識処理中...';
+                elements.transcriptionResult.className = 'processing';
+
+                const result = await transcriber(audioData, {
+                    language: 'japanese',
+                    task: 'transcribe',
+                    chunk_length_s: 30,
+                    return_timestamps: false,
+                });
+
+                const text = Array.isArray(result) ? result[0].text : result.text;
+                log(`✅ 認識完了`, 'success');
+                return text;
+
+            } catch (e) {
+                log(`❌ 認識エラー: ${e.message}`, 'error');
+
+                // WebGPUでエラー → WASMフォールバック
+                if (currentDevice === 'webgpu') {
+                    log('WASMにフォールバックして再試行...', 'warn');
+                    await fallbackToWasm();
+
+                    if (transcriber) {
+                        const result = await transcriber(audioData, {
+                            language: 'japanese',
+                            task: 'transcribe',
+                            chunk_length_s: 30,
+                            return_timestamps: false,
+                        });
+                        return Array.isArray(result) ? result[0].text : result.text;
+                    }
+                }
+                throw e;
+            }
+        }
+
+        async function fallbackToWasm() {
+            const modelId = elements.modelSelector.value;
+
+            if (transcriber && typeof transcriber.dispose === 'function') {
+                try {
+                    await transcriber.dispose();
+                } catch (e) {
+                    log(`dispose エラー（無視）: ${e.message}`, 'warn');
+                }
+            }
+
+            log('WASMバックエンドで再初期化...', 'info');
+
+            transcriber = await pipeline('automatic-speech-recognition', modelId, {
+                device: 'wasm',
+                dtype: 'q8',
+            });
+
+            currentDevice = 'wasm';
+            elements.backendStatus.textContent = 'WASM (fallback)';
+            elements.backendStatus.className = 'status-value wasm';
+            log('✅ WASMフォールバック完了', 'success');
+        }
+
+        // ========================================
+        // 音声録音（Safari/iOS対応）
+        // ========================================
+        function getSupportedMimeType() {
+            // Safari/iOSはWebMをサポートしていない
+            const types = [
+                'audio/webm;codecs=opus',
+                'audio/webm',
+                'audio/mp4',
+                'audio/aac',
+                'audio/ogg;codecs=opus',
+                'audio/wav',
+            ];
+
+            for (const type of types) {
+                if (MediaRecorder.isTypeSupported(type)) {
+                    log(`録音フォーマット: ${type}`, 'info');
+                    return type;
+                }
+            }
+
+            log('デフォルト録音フォーマットを使用', 'warn');
+            return undefined; // ブラウザのデフォルトを使用
+        }
+
+        async function startRecording() {
+            try {
+                // iOS Safariでは最初のユーザーインタラクションでAudioContextを作成する必要がある
+                if (!audioContext) {
+                    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+                    audioContext = new AudioContextClass({ sampleRate: 16000 });
+
+                    // iOS Safariではresumeが必要な場合がある
+                    if (audioContext.state === 'suspended') {
+                        await audioContext.resume();
+                    }
+                }
+
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    audio: {
+                        sampleRate: { ideal: 16000 },
+                        channelCount: { ideal: 1 },
+                        echoCancellation: true,
+                        noiseSuppression: true,
+                    }
+                });
+
+                // ビジュアライザーセットアップ
+                analyser = audioContext.createAnalyser();
+                const source = audioContext.createMediaStreamSource(stream);
+                source.connect(analyser);
+                analyser.fftSize = 256;
+                drawWaveform();
+
+                // MediaRecorder設定
+                const mimeType = getSupportedMimeType();
+                const options = mimeType ? { mimeType } : {};
+
+                mediaRecorder = new MediaRecorder(stream, options);
+                audioChunks = [];
+
+                mediaRecorder.ondataavailable = (e) => {
+                    if (e.data.size > 0) {
+                        audioChunks.push(e.data);
+                    }
+                };
+
+                mediaRecorder.onstop = async () => {
+                    cancelAnimationFrame(animationId);
+                    stream.getTracks().forEach(track => track.stop());
+
+                    const mimeType = mediaRecorder.mimeType || 'audio/webm';
+                    const audioBlob = new Blob(audioChunks, { type: mimeType });
+                    log(`録音完了: ${(audioBlob.size / 1024).toFixed(1)} KB (${mimeType})`, 'info');
+
+                    elements.transcriptionResult.textContent = '音声を処理中...';
+                    elements.transcriptionResult.className = 'processing';
+
+                    try {
+                        const audioBuffer = await blobToAudioBuffer(audioBlob);
+                        const float32Array = audioBuffer.getChannelData(0);
+
+                        log(`音声: ${float32Array.length} samples (${(float32Array.length / 16000).toFixed(1)}秒)`, 'info');
+
+                        const text = await transcribeAudio(float32Array);
+                        elements.transcriptionResult.textContent = text || '(認識結果なし)';
+                        elements.transcriptionResult.className = '';
+                    } catch (e) {
+                        elements.transcriptionResult.textContent = `エラー: ${e.message}`;
+                        elements.transcriptionResult.className = '';
+                        log(`処理エラー: ${e.message}`, 'error');
+                    }
+
+                    updateMemoryStatus();
+                };
+
+                mediaRecorder.start(100);
+                isRecording = true;
+                elements.recordBtn.textContent = '⏹️ 録音停止';
+                elements.recordBtn.classList.add('recording');
+                log('🎤 録音開始', 'info');
+
+            } catch (e) {
+                log(`マイクエラー: ${e.message}`, 'error');
+
+                let errorMsg = 'マイクへのアクセスが拒否されました。';
+                if (deviceProfile.isIOS) {
+                    errorMsg += '\n\nSafari設定 → このWebサイト → マイク → 許可 に変更してください。';
+                }
+                alert(errorMsg);
+            }
+        }
+
+        function stopRecording() {
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+                mediaRecorder.stop();
+                isRecording = false;
+                elements.recordBtn.textContent = '🎤 録音開始';
+                elements.recordBtn.classList.remove('recording');
+                log('⏹️ 録音停止', 'info');
+            }
+        }
+
+        // ========================================
+        // 音声変換（Safari対応）
+        // ========================================
+        async function blobToAudioBuffer(blob) {
+            const arrayBuffer = await blob.arrayBuffer();
+
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            const tempCtx = new AudioContextClass();
+
+            let audioBuffer;
+            try {
+                audioBuffer = await tempCtx.decodeAudioData(arrayBuffer);
+            } catch (e) {
+                // Safari/iOSで一部フォーマットのdecodeが失敗する場合
+                log(`decodeAudioData失敗、代替処理を試行: ${e.message}`, 'warn');
+                throw new Error('音声データのデコードに失敗しました。別のブラウザをお試しください。');
+            }
+
+            // 16kHz モノラルにリサンプリング
+            const targetSampleRate = 16000;
+            const offlineCtx = new OfflineAudioContext(
+                1,
+                Math.ceil(audioBuffer.duration * targetSampleRate),
+                targetSampleRate
+            );
+
+            const source = offlineCtx.createBufferSource();
+            source.buffer = audioBuffer;
+            source.connect(offlineCtx.destination);
+            source.start();
+
+            const resampled = await offlineCtx.startRendering();
+
+            tempCtx.close();
+
+            return resampled;
+        }
+
+        // ========================================
+        // 波形ビジュアライザー
+        // ========================================
+        function drawWaveform() {
+            if (!analyser) return;
+
+            const bufferLength = analyser.frequencyBinCount;
+            const dataArray = new Uint8Array(bufferLength);
+
+            const draw = () => {
+                animationId = requestAnimationFrame(draw);
+                analyser.getByteTimeDomainData(dataArray);
+
+                const width = elements.waveformCanvas.width = elements.waveformCanvas.offsetWidth * window.devicePixelRatio;
+                const height = elements.waveformCanvas.height = elements.waveformCanvas.offsetHeight * window.devicePixelRatio;
+
+                canvasCtx.fillStyle = '#1a1a2e';
+                canvasCtx.fillRect(0, 0, width, height);
+
+                canvasCtx.lineWidth = 2 * window.devicePixelRatio;
+                canvasCtx.strokeStyle = '#667eea';
+                canvasCtx.beginPath();
+
+                const sliceWidth = width / bufferLength;
+                let x = 0;
+
+                for (let i = 0; i < bufferLength; i++) {
+                    const v = dataArray[i] / 128.0;
+                    const y = (v * height) / 2;
+
+                    if (i === 0) {
+                        canvasCtx.moveTo(x, y);
+                    } else {
+                        canvasCtx.lineTo(x, y);
+                    }
+                    x += sliceWidth;
+                }
+
+                canvasCtx.lineTo(width, height / 2);
+                canvasCtx.stroke();
+            };
+
+            draw();
+        }
+
+        // ========================================
+        // 初期化
+        // ========================================
+        async function init() {
+            // デバイスプロファイル検出
+            deviceProfile = detectDevice();
+
+            elements.browserInfo.textContent = `${deviceProfile.browser} ${deviceProfile.browserVersion}`;
+            elements.deviceInfo.textContent = deviceProfile.os;
+
+            log(`ブラウザ: ${deviceProfile.browser} ${deviceProfile.browserVersion}`, 'info');
+            log(`OS: ${deviceProfile.os}`, 'info');
+
+            // WebGPUチェック
+            const gpuCheck = await checkWebGPU();
+            if (gpuCheck.supported) {
+                elements.webgpuStatus.textContent = '✅ 利用可能';
+                elements.webgpuStatus.className = 'status-value ready';
+                log(`WebGPU: 利用可能 (${gpuCheck.vendor})`, 'success');
+            } else {
+                elements.webgpuStatus.textContent = `❌ ${gpuCheck.reason}`;
+                elements.webgpuStatus.className = 'status-value error';
+                log(`WebGPU: ${gpuCheck.reason}`, 'warn');
+            }
+
+            // iOS/iPadOS警告表示
+            if (deviceProfile.memoryWarning) {
+                elements.deviceWarning.innerHTML = `
+ <h4>📱 ${deviceProfile.os} をご利用の方へ</h4>
+ <p>メモリ制約のため、WASMバックエンド優先で動作します。</p>
+ <p>より軽量な「whisper-tiny」モデルの使用を推奨します。</p>
+ <p>認識中にアプリがクラッシュする場合は、他のタブを閉じてお試しください。</p>
+ `;
+                elements.deviceWarning.style.display = 'block';
+            }
+
+            // Safari注意事項
+            if (deviceProfile.isSafari && !deviceProfile.isIOS) {
+                elements.deviceWarning.innerHTML = `
+ <h4>🍎 Safari をご利用の方へ</h4>
+ <p>Safari 17.4以降でWebGPUがサポートされています。</p>
+ <p>初回はモデルダウンロードに時間がかかります。</p>
+ `;
+                elements.deviceWarning.style.display = 'block';
+            }
+
+            updateMemoryStatus();
+            setInterval(updateMemoryStatus, 5000);
+        }
+
+        // ========================================
+        // イベントハンドラ
+        // ========================================
+        elements.initBtn.addEventListener('click', async () => {
+            elements.initBtn.disabled = true;
+            elements.initBtn.textContent = '⏳ 初期化中...';
+            elements.progressContainer.classList.add('active');
+            elements.progressFill.style.width = '0%';
+
+            try {
+                await initializeModel();
+                elements.modelStatus.textContent = '✅ 準備完了';
+                elements.modelStatus.className = 'status-value ready';
+                elements.recordBtn.disabled = false;
+                elements.initBtn.textContent = '✅ 初期化完了';
+                elements.modelSelector.disabled = true;
+            } catch (e) {
+                elements.modelStatus.textContent = `❌ 失敗`;
+                elements.modelStatus.className = 'status-value error';
+                elements.initBtn.textContent = '🔄 再試行';
+                elements.initBtn.disabled = false;
+                log(`初期化エラー: ${e.message}`, 'error');
+            }
+
+            elements.progressContainer.classList.remove('active');
+            updateMemoryStatus();
+        });
+
+        elements.recordBtn.addEventListener('click', () => {
+            if (isRecording) {
+                stopRecording();
+            } else {
+                startRecording();
+            }
+        });
+
+        elements.logToggle.addEventListener('click', () => {
+            const isVisible = elements.logOutput.classList.toggle('visible');
+            elements.logToggle.textContent = isVisible ? '📊 ログを隠す ▲' : '📊 ログを表示 ▼';
+        });
+
+        // iOS Safariでのスクロール問題対策
+        document.addEventListener('touchmove', (e) => {
+            if (e.target.closest('.log-section') || e.target.closest('#transcriptionResult')) {
+                return;
+            }
+        }, { passive: true });
+
+        // 初期化実行
+        init();
+    </script>
+</body>
+
+</html>
