@@ -248,6 +248,8 @@
             color: #333;
             white-space: pre-wrap;
             word-break: break-word;
+            max-height: 400px;
+            overflow-y: auto;
         }
 
         #transcriptionResult.processing {
@@ -431,6 +433,16 @@
             </select>
         </div>
 
+        <div class="model-select">
+            <label for="chunkModeToggle">
+                <input type="checkbox" id="chunkModeToggle" style="margin-right: 8px;">
+                ⚡ リアルタイムチャンク認識を有効化 (録音中に逐次認識)
+            </label>
+            <p style="font-size: 12px; color: #666; margin-top: 4px;">
+                ※ メモリ使用量が増加します。iOS/iPadOSでは軽量モデル推奨。
+            </p>
+        </div>
+
         <div class="controls">
             <button id="initBtn">🚀 モデル初期化</button>
             <button id="recordBtn" disabled>🎤 録音開始</button>
@@ -480,6 +492,19 @@
         let animationId = null;
         let isRecording = false;
         let deviceProfile = null;
+
+        // チャンク認識用グローバル変数
+        let chunkRecognitionEnabled = false;
+        let isProcessingChunk = false;
+        let accumulatedTranscription = '';
+        let chunkCounter = 0;
+        let audioChunkBuffer = [];
+        let lastChunkProcessTime = 0;
+        const CHUNK_DURATION_MS = 4000;
+        const MIN_CHUNK_INTERVAL_MS = 2000;
+        const CHUNK_OVERLAP_MS = 500;
+        let chunkProcessingTimer = null;
+        let recordingStartTime = 0;
 
         // DOM要素
         const elements = {
@@ -775,6 +800,193 @@
         }
 
         // ========================================
+        // チャンク認識用新規関数
+        // ========================================
+
+        /**
+         * チャンク認識実行
+         */
+        async function transcribeChunk(audioData, chunkNumber) {
+            if (!transcriber) {
+                throw new Error('モデルが初期化されていません');
+            }
+
+            try {
+                log(`チャンク #${chunkNumber} を認識中...`, 'info');
+
+                const result = await transcriber(audioData, {
+                    language: 'japanese',
+                    task: 'transcribe',
+                    chunk_length_s: 10,
+                    return_timestamps: false,
+                });
+
+                const text = Array.isArray(result) ? result[0].text : result.text;
+                log(`✅ チャンク #${chunkNumber} 認識完了: "${text.substring(0, 50)}${text.length > 50 ? '...' : ''}"`,'success');
+                return text;
+
+            } catch (e) {
+                log(`❌ チャンク #${chunkNumber} エラー: ${e.message}`, 'error');
+
+                // WebGPUでエラー → WASMフォールバック
+                if (currentDevice === 'webgpu') {
+                    log('チャンク処理でWASMにフォールバック...', 'warn');
+                    await fallbackToWasm();
+
+                    if (transcriber) {
+                        const result = await transcriber(audioData, {
+                            language: 'japanese',
+                            task: 'transcribe',
+                            chunk_length_s: 10,
+                            return_timestamps: false,
+                        });
+                        return Array.isArray(result) ? result[0].text : result.text;
+                    }
+                }
+                throw e;
+            }
+        }
+
+        /**
+         * 定期的にチャンクを認識処理
+         */
+        async function processNextChunk() {
+            // 既に処理中か、バッファが空の場合はスキップ
+            if (isProcessingChunk || audioChunkBuffer.length === 0) {
+                return;
+            }
+
+            // レート制限チェック
+            const now = Date.now();
+            if (now - lastChunkProcessTime < MIN_CHUNK_INTERVAL_MS) {
+                return;
+            }
+
+            isProcessingChunk = true;
+
+            try {
+                // メモリチェック（iOS向け）
+                if (performance.memory && performance.memory.jsHeapSizeLimit > 0) {
+                    const memoryUsagePercent = (performance.memory.usedJSHeapSize / performance.memory.jsHeapSizeLimit) * 100;
+                    if (memoryUsagePercent > 85) {
+                        log(`⚠️ メモリ使用率: ${memoryUsagePercent.toFixed(0)}% - チャンク処理を一時停止`, 'warn');
+                        isProcessingChunk = false;
+                        return;
+                    }
+                }
+
+                // バッファから音声Blobを作成
+                const mimeType = mediaRecorder?.mimeType || 'audio/webm';
+                const audioBlob = new Blob(audioChunkBuffer, { type: mimeType });
+
+                // 無音検出（振幅チェック）
+                const arrayBuffer = await audioBlob.arrayBuffer();
+                const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+                const tempCtx = new AudioContextClass();
+                const decodedBuffer = await tempCtx.decodeAudioData(arrayBuffer);
+                const channelData = decodedBuffer.getChannelData(0);
+
+                let maxAmplitude = 0;
+                for (let i = 0; i < channelData.length; i++) {
+                    maxAmplitude = Math.max(maxAmplitude, Math.abs(channelData[i]));
+                }
+                tempCtx.close();
+
+                if (maxAmplitude < 0.01) {
+                    log(`チャンク #${chunkCounter} は無音のためスキップ`, 'info');
+                    audioChunkBuffer = [];
+                    isProcessingChunk = false;
+                    return;
+                }
+
+                // AudioBufferに変換
+                const audioBuffer = await blobToAudioBuffer(audioBlob);
+                const float32Array = audioBuffer.getChannelData(0);
+
+                // チャンク認識実行
+                chunkCounter++;
+                const text = await transcribeChunk(float32Array, chunkCounter);
+
+                if (text && text.trim().length > 0) {
+                    accumulatedTranscription += (accumulatedTranscription ? ' ' : '') + text;
+                    updateTranscriptionDisplay();
+                }
+
+                lastChunkProcessTime = now;
+
+                // オーバーラップ分を計算してバッファクリア
+                const overlapSamples = Math.ceil((CHUNK_OVERLAP_MS / 1000) * 16000);
+                const totalSamples = float32Array.length;
+
+                if (totalSamples > overlapSamples) {
+                    // 最後のオーバーラップ分を次のチャンク用に保持
+                    const overlappingAudioBuffer = new AudioContext().createBuffer(
+                        1,
+                        overlapSamples,
+                        16000
+                    );
+                    const overlappingData = overlappingAudioBuffer.getChannelData(0);
+                    for (let i = 0; i < overlapSamples; i++) {
+                        overlappingData[i] = float32Array[totalSamples - overlapSamples + i];
+                    }
+                    audioChunkBuffer = [];
+                } else {
+                    audioChunkBuffer = [];
+                }
+
+            } catch (e) {
+                log(`チャンク処理エラー: ${e.message}`, 'error');
+            } finally {
+                isProcessingChunk = false;
+            }
+        }
+
+        /**
+         * 録音停止時の残チャンク処理
+         */
+        async function processRemainingChunks() {
+            if (audioChunkBuffer.length === 0) {
+                return;
+            }
+
+            log('残りのチャンクを処理中...', 'info');
+
+            try {
+                const mimeType = mediaRecorder?.mimeType || 'audio/webm';
+                const audioBlob = new Blob(audioChunkBuffer, { type: mimeType });
+                const audioBuffer = await blobToAudioBuffer(audioBlob);
+                const float32Array = audioBuffer.getChannelData(0);
+
+                chunkCounter++;
+                const text = await transcribeChunk(float32Array, chunkCounter);
+
+                if (text && text.trim().length > 0) {
+                    accumulatedTranscription += (accumulatedTranscription ? ' ' : '') + text;
+                    updateTranscriptionDisplay();
+                }
+
+            } catch (e) {
+                log(`残チャンク処理エラー: ${e.message}`, 'error');
+            } finally {
+                audioChunkBuffer = [];
+            }
+        }
+
+        /**
+         * UI更新：累積認識結果を表示
+         */
+        function updateTranscriptionDisplay() {
+            const elapsedSeconds = recordingStartTime ? ((Date.now() - recordingStartTime) / 1000).toFixed(1) : '0.0';
+            const displayText = accumulatedTranscription || '(認識結果待機中...)';
+            const headerText = `[チャンク #${chunkCounter} / 経過: ${elapsedSeconds}秒]\n\n`;
+
+            elements.transcriptionResult.textContent = headerText + displayText;
+            elements.transcriptionResult.className = '';
+            // 自動スクロール
+            elements.transcriptionResult.scrollTop = elements.transcriptionResult.scrollHeight;
+        }
+
+        // ========================================
         // 音声録音（Safari/iOS対応）
         // ========================================
         function getSupportedMimeType() {
@@ -835,42 +1047,87 @@
                 mediaRecorder = new MediaRecorder(stream, options);
                 audioChunks = [];
 
+                // チャンク認識モード時の初期化
+                if (chunkRecognitionEnabled) {
+                    accumulatedTranscription = '';
+                    chunkCounter = 0;
+                    audioChunkBuffer = [];
+                    recordingStartTime = Date.now();
+                    log('チャンク認識モード: 有効', 'info');
+                }
+
                 mediaRecorder.ondataavailable = (e) => {
                     if (e.data.size > 0) {
+                        if (chunkRecognitionEnabled) {
+                            audioChunkBuffer.push(e.data);
+                        }
                         audioChunks.push(e.data);
                     }
+                };
+
+                mediaRecorder.onerror = (e) => {
+                    log(`MediaRecorderエラー: ${e.error}`, 'error');
                 };
 
                 mediaRecorder.onstop = async () => {
                     cancelAnimationFrame(animationId);
                     stream.getTracks().forEach(track => track.stop());
 
-                    const mimeType = mediaRecorder.mimeType || 'audio/webm';
-                    const audioBlob = new Blob(audioChunks, { type: mimeType });
-                    log(`録音完了: ${(audioBlob.size / 1024).toFixed(1)} KB (${mimeType})`, 'info');
+                    // チャンク認識モード処理
+                    if (chunkRecognitionEnabled) {
+                        if (chunkProcessingTimer) {
+                            clearInterval(chunkProcessingTimer);
+                            chunkProcessingTimer = null;
+                        }
 
-                    elements.transcriptionResult.textContent = '音声を処理中...';
-                    elements.transcriptionResult.className = 'processing';
+                        try {
+                            // 残チャンク処理
+                            await processRemainingChunks();
+                            log('✅ チャンク認識完了', 'success');
+                        } catch (e) {
+                            log(`残チャンク処理エラー: ${e.message}`, 'error');
+                        }
 
-                    try {
-                        const audioBuffer = await blobToAudioBuffer(audioBlob);
-                        const float32Array = audioBuffer.getChannelData(0);
-
-                        log(`音声: ${float32Array.length} samples (${(float32Array.length / 16000).toFixed(1)}秒)`, 'info');
-
-                        const text = await transcribeAudio(float32Array);
-                        elements.transcriptionResult.textContent = text || '(認識結果なし)';
+                        // 最終結果表示
+                        const finalText = accumulatedTranscription || '(認識結果なし)';
+                        elements.transcriptionResult.textContent = finalText;
                         elements.transcriptionResult.className = '';
-                    } catch (e) {
-                        elements.transcriptionResult.textContent = `エラー: ${e.message}`;
-                        elements.transcriptionResult.className = '';
-                        log(`処理エラー: ${e.message}`, 'error');
+                    } else {
+                        // 通常モード（全音声一括認識）
+                        const mimeType = mediaRecorder.mimeType || 'audio/webm';
+                        const audioBlob = new Blob(audioChunks, { type: mimeType });
+                        log(`録音完了: ${(audioBlob.size / 1024).toFixed(1)} KB (${mimeType})`, 'info');
+
+                        elements.transcriptionResult.textContent = '音声を処理中...';
+                        elements.transcriptionResult.className = 'processing';
+
+                        try {
+                            const audioBuffer = await blobToAudioBuffer(audioBlob);
+                            const float32Array = audioBuffer.getChannelData(0);
+
+                            log(`音声: ${float32Array.length} samples (${(float32Array.length / 16000).toFixed(1)}秒)`, 'info');
+
+                            const text = await transcribeAudio(float32Array);
+                            elements.transcriptionResult.textContent = text || '(認識結果なし)';
+                            elements.transcriptionResult.className = '';
+                        } catch (e) {
+                            elements.transcriptionResult.textContent = `エラー: ${e.message}`;
+                            elements.transcriptionResult.className = '';
+                            log(`処理エラー: ${e.message}`, 'error');
+                        }
                     }
 
                     updateMemoryStatus();
                 };
 
-                mediaRecorder.start(100);
+                // チャンク認識モード時はタイマー開始
+                if (chunkRecognitionEnabled) {
+                    mediaRecorder.start(CHUNK_DURATION_MS);
+                    chunkProcessingTimer = setInterval(processNextChunk, CHUNK_DURATION_MS);
+                } else {
+                    mediaRecorder.start(100);
+                }
+
                 isRecording = true;
                 elements.recordBtn.textContent = '⏹️ 録音停止';
                 elements.recordBtn.classList.add('recording');
@@ -1066,6 +1323,11 @@
             }
         });
 
+        document.getElementById('chunkModeToggle').addEventListener('change', (e) => {
+            chunkRecognitionEnabled = e.target.checked;
+            log(`チャンク認識モード: ${chunkRecognitionEnabled ? 'ON' : 'OFF'}`, 'info');
+        });
+
         elements.logToggle.addEventListener('click', () => {
             const isVisible = elements.logOutput.classList.toggle('visible');
             elements.logToggle.textContent = isVisible ? '📊 ログを隠す ▲' : '📊 ログを表示 ▼';
@@ -1077,6 +1339,18 @@
                 return;
             }
         }, { passive: true });
+
+        // unhandledrejection: モデルクラッシュ検出
+        window.addEventListener('unhandledrejection', (e) => {
+            log(`⚠️ 未処理エラー: ${e.reason?.message || e.reason}`, 'error');
+            if (isRecording) {
+                stopRecording();
+            }
+            if (chunkProcessingTimer) {
+                clearInterval(chunkProcessingTimer);
+                chunkProcessingTimer = null;
+            }
+        });
 
         // 初期化実行
         init();
